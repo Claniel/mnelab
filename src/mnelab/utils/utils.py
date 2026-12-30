@@ -145,6 +145,27 @@ def resample_with_nan(inst, sfreq):
     return True
 
 
+def set_annotations(inst, annotations):
+    """Set annotations with onsets on the time axis of `inst.annotations`.
+
+    If raw data have no measurement date, `raw.annotations` contains onsets relative to
+    the start of the original recording, but `raw.set_annotations` expects them relative
+    to the first sample. Therefore, annotations of cropped data would be shifted by the
+    start of the cropped segment each time they are set.
+
+    Parameters
+    ----------
+    inst : mne.io.Raw | mne.Epochs
+        The data (modified in place).
+    annotations : mne.Annotations
+        The annotations to set.
+    """
+    if isinstance(inst, mne.io.BaseRaw) and annotations.orig_time is None:
+        annotations = annotations.copy()
+        annotations.onset -= inst.first_time
+    inst.set_annotations(annotations)
+
+
 def annotations_between_events(
     events,
     sfreq,

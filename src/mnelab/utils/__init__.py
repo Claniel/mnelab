@@ -21,5 +21,6 @@ from mnelab.utils.utils import (
     monospace_font,
     natural_sort,
     resample_with_nan,
+    set_annotations,
     tabular_digits_font,
 )

@@ -4,6 +4,7 @@
 
 """Create History entries for edited events and annotations."""
 
+import mne
 import numpy as np
 
 
@@ -52,14 +53,23 @@ def events_history(old, new, row_ids):
     return "\n".join(history)
 
 
-def annotations_history(old, new, row_ids):
+def set_annotations_command(data):
+    """Return the start of the History code that sets annotations of the given data."""
+    # MNE would shift annotations of cropped data without a measurement date
+    is_raw = isinstance(data, mne.io.BaseRaw)
+    if is_raw and data.info["meas_date"] is None and data.first_samp != 0:
+        return "set_annotations(data, "
+    return "data.set_annotations("
+
+
+def annotations_history(old, new, row_ids, command="data.set_annotations("):
     """Return History code that transforms old annotations into new annotations."""
     if _annotations_equal(old, new):
         return None
     if len(new) == 0:
         return "data.set_annotations(None)"
     if len(new) != len(row_ids) or not _valid_row_ids(row_ids):
-        return _set_annotations_history(new)
+        return _set_annotations_history(new, command)
 
     final = dict(zip(row_ids, zip(new.onset, new.duration, new.description)))
     kept = [row_id for row_id in range(len(old)) if row_id in final]
@@ -78,16 +88,16 @@ def annotations_history(old, new, row_ids):
         )
 
     for column, field in enumerate(("onset", "duration", "description")):
+        convert = str if field == "description" else float
         changed = [
             row_id
             for row_id in kept
-            if getattr(old, field)[row_id] != final[row_id][column]
+            if _differs(convert(getattr(old, field)[row_id]), final[row_id][column])
         ]
-        convert = str if field == "description" else float
         values = [convert(final[row_id][column]) for row_id in changed]
         history.extend(_assignments(f"data.annotations.{field}", None, changed, values))
 
-    history.extend(_remove_annotations(len(old), kept))
+    history.extend(_remove_annotations(len(old), kept, command))
     current = kept
     wanted = [row_id for row_id in row_ids if row_id < len(old)]
     if current != wanted:
@@ -98,11 +108,11 @@ def annotations_history(old, new, row_ids):
             history.append(
                 "order = np.lexsort((data.annotations.duration, "
                 "data.annotations.onset))\n"
-                "data.set_annotations(data.annotations[order])"
+                f"{command}data.annotations[order])"
             )
         else:
             order = [current.index(row_id) for row_id in wanted]
-            history.append(f"data.set_annotations(data.annotations[{order}])")
+            history.append(f"{command}data.annotations[{order}])")
 
     if added:
         rows = [final[row_id] for row_id in added]
@@ -121,9 +131,16 @@ def annotations_history(old, new, row_ids):
         )
         if appended != row_ids:
             order = [appended.index(row_id) for row_id in row_ids]
-            history.append(f"data.set_annotations(data.annotations[{order}])")
+            history.append(f"{command}data.annotations[{order}])")
 
     return "\n".join(history)
+
+
+def _differs(old, new):
+    """Return whether two values differ, ignoring rounding errors of times."""
+    if isinstance(old, str):
+        return old != new
+    return abs(old - new) > 1e-9
 
 
 def _valid_row_ids(row_ids):
@@ -146,14 +163,14 @@ def _remove_events(old_length, kept):
     ]
 
 
-def _remove_annotations(old_length, kept):
+def _remove_annotations(old_length, kept, command):
     """Return compact annotation removal code."""
     removed = [index for index in range(old_length) if index not in kept]
     if not removed:
         return []
     if len(kept) <= len(removed):
         indices = _index_expression(kept, selection=True)
-        return [f"data.set_annotations(data.annotations[{indices}])"]
+        return [f"{command}data.annotations[{indices}])"]
     return [f"data.annotations.delete({_index_expression(removed)})"]
 
 
@@ -201,10 +218,10 @@ def _index_groups(indices):
     return groups
 
 
-def _set_annotations_history(annotations):
+def _set_annotations_history(annotations, command):
     """Return code that replaces all annotations."""
     return (
-        "data.set_annotations(mne.Annotations("
+        f"{command}mne.Annotations("
         f"{annotations.onset.tolist()}, {annotations.duration.tolist()}, "
         f"{annotations.description.tolist()}, "
         "orig_time=data.annotations.orig_time))"

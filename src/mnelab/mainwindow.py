@@ -68,7 +68,9 @@ from mnelab.utils import (
     have,
     image_path,
     natural_sort,
+    set_annotations,
 )
+from mnelab.utils.marker_history import set_annotations_command
 from mnelab.viz import (
     _calc_tfr,
     plot_erds,
@@ -1715,19 +1717,27 @@ class MainWindow(QMainWindow):
             else:
                 interval_data = dialog.event_to_event_data()
                 try:
-                    existing = self.model.current["data"].annotations
+                    data = self.model.current["data"]
+                    existing = data.annotations
+                    max_time = data.times[-1]
+                    max_time_history = "data.times[-1]"
+                    if self.model.current["dtype"] == "raw":  # data can be cropped
+                        max_time += data.first_time
+                        max_time_history = "data.first_time + data.times[-1]"
                     new = annotations_between_events(
                         events=self.model.current["events"],
-                        sfreq=self.model.current["data"].info["sfreq"],
-                        max_time=self.model.current["data"].times[-1],
+                        sfreq=data.info["sfreq"],
+                        max_time=max_time,
                         orig_time=existing.orig_time,
                         **interval_data,
                     )
                     self.auto_duplicate()
-                    self.model.current["data"].set_annotations(existing + new)
+                    data = self.model.current["data"]
+                    set_annotations(data, existing + new)
                     self.model.mark_pipeline_unsupported("annotations_between_events")
                     self.data_changed()
 
+                    command = set_annotations_command(data)
                     self.model.history.append(
                         f"annotations = annotations_between_events(\n"
                         f"    events=data.events,\n"
@@ -1735,14 +1745,14 @@ class MainWindow(QMainWindow):
                         f"    start_events={interval_data['start_events']},\n"
                         f"    end_events={interval_data['end_events']},\n"
                         f'    annotation="{interval_data["annotation"]}",\n'
-                        f"    max_time=data.times[-1],\n"
+                        f"    max_time={max_time_history},\n"
                         f"    start_offset={interval_data['start_offset']},\n"
                         f"    end_offset={interval_data['end_offset']},\n"
                         f"    extend_start={interval_data['extend_start']},\n"
                         f"    extend_end={interval_data['extend_end']},\n"
                         f"    orig_time=data.annotations.orig_time,\n"
                         f")\n"
-                        f"data.set_annotations(data.annotations + annotations)"
+                        f"{command}data.annotations + annotations)"
                     )
                 except Exception as e:
                     msgbox = ErrorMessageBox(

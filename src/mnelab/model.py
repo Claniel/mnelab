@@ -33,8 +33,17 @@ from mnelab.pipeline import (
     serialize_montage,
     validate_for_data,
 )
-from mnelab.utils import Montage, count_locations, resample_with_nan
-from mnelab.utils.marker_history import annotations_history, events_history
+from mnelab.utils import (
+    Montage,
+    count_locations,
+    resample_with_nan,
+    set_annotations,
+)
+from mnelab.utils.marker_history import (
+    annotations_history,
+    events_history,
+    set_annotations_command,
+)
 
 
 class LabelsNotFoundError(Exception):
@@ -205,7 +214,13 @@ class Model:
             "from copy import deepcopy",
             "import mne",
             "from mnextend import read_raw, remove_line_noise, run_iclabel",
-            "from mnelab.utils import annotations_between_events, resample_with_nan",
+            (
+                "from mnelab.utils import ("
+                "annotations_between_events,"
+                "resample_with_nan,"
+                "set_annotations,"
+                ")"
+            ),
             "import numpy as np",
             (
                 "from mnelab.utils import ("
@@ -493,8 +508,8 @@ class Model:
                 description=annots.description,
                 orig_time=self.current["data"].annotations.orig_time,
             )
-            self.current["data"].set_annotations(
-                self.current["data"].annotations + annots
+            set_annotations(
+                self.current["data"], self.current["data"].annotations + annots
             )
             hist = (
                 'annots = mne.annotations_from_events(data.events, data.info["sfreq"]'
@@ -502,7 +517,12 @@ class Model:
             if mapping is not None:
                 hist += f", event_desc={mapping}"
             hist += ")\n"
-            hist += "data.set_annotations(data.annotations + annots)"
+            hist += (
+                "annots = mne.Annotations(annots.onset, annots.duration, "
+                "annots.description, orig_time=data.annotations.orig_time)\n"
+            )
+            command = set_annotations_command(self.current["data"])
+            hist += f"{command}data.annotations + annots)"
             self.history.append(hist)
 
     def export_data(self, fname):
@@ -620,23 +640,24 @@ class Model:
     def _set_imported_annotations(self, rows, unit):
         """Add imported annotation rows using the target sampling frequency."""
         descs, onsets, durations = [], [], []
-        fs = self.current["data"].info["sfreq"]
+        data = self.current["data"]
+        fs = data.info["sfreq"]
         for desc, onset, duration in rows:
             if unit == "samples":
                 onset /= fs
                 duration /= fs
-            if onset > self.current["data"].n_times / fs:
+            if onset > data.first_time + data.n_times / fs:
                 raise InvalidAnnotationsError(
                     "One or more annotations are outside the data range."
                 )
             descs.append(desc)
             onsets.append(onset)
             durations.append(duration)
-        existing = self.current["data"].annotations
+        existing = data.annotations
         new = mne.Annotations(onsets, durations, descs, orig_time=existing.orig_time)
-        self.current["data"].set_annotations(existing + new)
+        set_annotations(data, existing + new)
         self.history.append(
-            "data.set_annotations(data.annotations + mne.Annotations("
+            f"{set_annotations_command(data)}data.annotations + mne.Annotations("
             f"{onsets}, {durations}, {descs}, orig_time=data.annotations.orig_time))"
         )
 
@@ -1235,12 +1256,16 @@ class Model:
                 key=lambda index: (onset[index], duration[index], index),
             )
             row_ids = [row_ids[index] for index in order]
-        self.current["data"].set_annotations(
-            mne.Annotations(onset, duration, description, orig_time=old.orig_time)
+        set_annotations(
+            self.current["data"],
+            mne.Annotations(onset, duration, description, orig_time=old.orig_time),
         )
         if row_ids is not None:
             history = annotations_history(
-                old, self.current["data"].annotations, row_ids
+                old,
+                self.current["data"].annotations,
+                row_ids,
+                set_annotations_command(self.current["data"]),
             )
             if history is not None:
                 self.history.append(history)

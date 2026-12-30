@@ -469,26 +469,90 @@ def test_duplicate_does_not_share_parent_cache(model_two_datasets):
     assert model.data[child_index]["data"] is not None
 
 
-def test_set_annotations_after_crop_keeps_onsets():
-    """Editing annotations of cropped data does not shift them."""
+@pytest.fixture(params=[1_700_000_000, None], ids=["date", "no_date"])
+def cropped_model(request):
+    """Data cropped to 10-30 s, with and without a measurement date."""
     info = mne.create_info(["EEG 001"], 100, ch_types="eeg")
-    raw = mne.io.RawArray(np.zeros((1, 3000)), info)
-    raw.set_meas_date(1_700_000_000)
-    raw.set_annotations(Annotations([15.0, 20.0], [1.0, 1.0], ["A", "B"]))
-    raw.crop(10, None)
+    raw = mne.io.RawArray(np.zeros((1, 3500)), info)
+    raw.set_meas_date(request.param)
+    raw.set_annotations(Annotations([15.0, 25.0], [1.0, 1.0], ["A", "B"]))
+    raw.crop(10, 30)
     model = Model()
-    model.insert_data({"name": "Cropped", "data": raw, "_cache_path": None})
-    annotations = raw.annotations
-
-    model.set_annotations(
-        annotations.onset.tolist(),
-        annotations.duration.tolist(),
-        ["C", "B"],
-        row_ids=[0, 1],
+    model.insert_data(
+        {
+            "name": "Cropped",
+            "data": raw,
+            "events": np.empty((0, 3), dtype=int),
+            "event_mapping": {},
+            "_cache_path": None,
+        }
     )
+    return model
 
-    np.testing.assert_allclose(raw.annotations.onset, [15.0, 20.0])
-    assert raw.annotations.description.tolist() == ["C", "B"]
+
+def _replay_last_history(model, before):
+    """Run the last History entry on a copy of the data made before the operation."""
+    namespace = {}
+    exec("\n".join(Model().history), namespace)  # noqa: S102
+    namespace["data"] = before
+    exec(model.history[-1], namespace)  # noqa: S102
+    actual, expected = before.annotations, model.current["data"].annotations
+    np.testing.assert_allclose(actual.onset, expected.onset)
+    np.testing.assert_allclose(actual.duration, expected.duration)
+    assert actual.description.tolist() == expected.description.tolist()
+
+
+@pytest.mark.parametrize(
+    ("row_ids", "onset", "description"),
+    [
+        ([0, 1], [15.0, 25.0], ["C", "B"]),  # change
+        ([1], [25.0], ["B"]),  # remove
+        ([1, 0], [12.0, 15.0], ["B", "A"]),  # reorder
+        ([0, 0], [15.0, 28.0], ["A", "D"]),  # replace all
+    ],
+)
+def test_set_annotations_after_crop_keeps_onsets(
+    cropped_model, row_ids, onset, description
+):
+    """Editing annotations of cropped data does not shift them."""
+    raw = cropped_model.current["data"]
+    before = raw.copy()
+
+    cropped_model.set_annotations(onset, [1.0] * len(onset), description, row_ids)
+
+    np.testing.assert_allclose(raw.annotations.onset, onset)
+    assert raw.annotations.description.tolist() == description
+    _replay_last_history(cropped_model, before)
+
+
+def test_import_annotations_after_crop(cropped_model, tmp_path):
+    """Exported annotations of cropped data can be imported at the same times."""
+    raw = cropped_model.current["data"]
+    csv = tmp_path / "annots.csv"
+    cropped_model.export_annotations(csv, types=["B"])
+    raw.set_annotations(None)
+    raw.annotations.append(15.0, 1.0, "A")
+    before = raw.copy()
+
+    cropped_model.import_annotations(csv)
+
+    np.testing.assert_allclose(raw.annotations.onset, [15.0, 25.0])
+    assert raw.annotations.description.tolist() == ["A", "B"]
+    _replay_last_history(cropped_model, before)
+
+
+def test_annotations_from_events_after_crop(cropped_model):
+    """Annotations created from events of cropped data are at the events."""
+    raw = cropped_model.current["data"]
+    cropped_model.set_events(np.array([[1200, 0, 1], [2800, 0, 2]]))
+    before = raw.copy()
+    before.events = raw.events
+
+    cropped_model.annotations_from_events()
+
+    np.testing.assert_allclose(raw.annotations.onset, [12.0, 15.0, 25.0, 28.0])
+    assert raw.annotations.description.tolist() == ["1", "A", "B", "2"]
+    _replay_last_history(cropped_model, before)
 
 
 def test_history_header_imports():

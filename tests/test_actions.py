@@ -8,6 +8,7 @@ import pytest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 import mnelab.mainwindow as mainwindow_module
+from mnelab.dialogs.annotations_from_events import AnnotationsIntervalDialog
 from mnelab.dialogs.calc import CalcDialog
 from mnelab.dialogs.channel_properties import ChannelPropertiesDialog
 from mnelab.dialogs.crop import CropDialog
@@ -190,6 +191,46 @@ def test_crop_from_start_records_open_end(loaded_view, monkeypatch):
         "op": "crop",
         "params": {"start": 0.5, "stop": None},
     }
+
+
+@pytest.mark.parametrize("meas_date", [1_700_000_000, None])
+def test_annotations_between_events_after_crop(loaded_view, monkeypatch, meas_date):
+    """Annotations between events of cropped data are at the events."""
+    model, view = loaded_view
+    raw = model.current["data"]
+    raw.set_meas_date(meas_date)
+    raw.set_annotations(mne.Annotations(0.6, 0.1, "A"))
+    model.crop(0.5, None)
+    model.set_events(np.array([[70, 0, 1], [90, 0, 2]]))
+    data = raw.copy()
+    data.events = raw.events
+    interval_data = {
+        "start_events": [1],
+        "start_offset": 0,
+        "end_events": [2],
+        "end_offset": 0,
+        "annotation": "B",
+        "extend_start": False,
+        "extend_end": False,
+    }
+    monkeypatch.setattr(AnnotationsIntervalDialog, "exec", lambda dialog: True)
+    monkeypatch.setattr(
+        AnnotationsIntervalDialog, "annotations_from_events", lambda dialog: False
+    )
+    monkeypatch.setattr(
+        AnnotationsIntervalDialog, "event_to_event_data", lambda dialog: interval_data
+    )
+
+    view.annotations_from_events()
+
+    namespace = {}
+    exec("\n".join(Model().history), namespace)  # noqa: S102
+    namespace["data"] = data
+    exec(model.history[-1], namespace)  # noqa: S102
+    for annotations in (model.current["data"].annotations, data.annotations):
+        np.testing.assert_allclose(annotations.onset, [0.6, 0.7])
+        np.testing.assert_allclose(annotations.duration, [0.1, 0.2])
+        assert annotations.description.tolist() == ["A", "B"]
 
 
 def test_failed_ica_does_not_create_data_set(loaded_view, monkeypatch):
